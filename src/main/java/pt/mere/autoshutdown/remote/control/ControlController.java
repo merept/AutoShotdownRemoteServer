@@ -91,12 +91,32 @@ public class ControlController {
     }
 
     private boolean validCommand(JsonNode request) {
+        if (request.path("kind").asString("").equals("cancel")) {
+            return !request.path("taskId").asString("").isBlank();
+        }
+        if (!validPowerOptions(request)) {
+            return false;
+        }
         return switch (request.path("kind").asString("")) {
             case "immediate" -> true;
             case "countdown" -> request.path("seconds").isIntegralNumber()
                 && request.path("seconds").asLong() > 0 && request.path("seconds").asLong() <= 604800;
-            case "datetime" -> request.path("localTime").asString("").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}");
-            case "cancel" -> !request.path("taskId").asString("").isBlank();
+            case "datetime" -> request.path("localTime").asString("").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?");
+            default -> false;
+        };
+    }
+
+    private boolean validPowerOptions(JsonNode request) {
+        var action = request.has("action") ? request.path("action").asString("") : "shutdown";
+        var force = request.path("force");
+        var skipWhenBusy = request.path("skipWhenBusy");
+        if ((!force.isMissingNode() && !force.isBoolean()) ||
+                (!skipWhenBusy.isMissingNode() && !skipWhenBusy.isBoolean())) {
+            return false;
+        }
+        return switch (action) {
+            case "shutdown", "restart" -> true;
+            case "sleep", "hibernate" -> !force.asBoolean();
             default -> false;
         };
     }
