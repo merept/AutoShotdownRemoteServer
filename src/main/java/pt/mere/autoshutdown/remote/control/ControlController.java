@@ -1,0 +1,109 @@
+package pt.mere.autoshutdown.remote.control;
+
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeoutException;
+import org.springframework.http.*;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import pt.mere.autoshutdown.remote.auth.*;
+import pt.mere.autoshutdown.remote.device.DeviceSocket;
+import tools.jackson.databind.JsonNode;
+
+@RestController
+@RequestMapping("/api")
+public class ControlController {
+    private static final String COOKIE = "remote_session";
+    private final AccessStore access;
+    private final Pairings pairings;
+    private final DeviceSocket devices;
+    private final DeviceEvents events;
+
+    public ControlController(AccessStore access, Pairings pairings, DeviceSocket devices, DeviceEvents events) {
+        this.access = access;
+        this.pairings = pairings;
+        this.devices = devices;
+        this.events = events;
+    }
+
+    @GetMapping("/devices")
+    public List<Map<String, Object>> list(@CookieValue(name = COOKIE, required = false) String cookie, HttpServletResponse response) {
+        var browser = access.session(cookie);
+        if (!browser.equals(cookie)) {
+            response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(COOKIE, browser).httpOnly(true)
+                .sameSite("Strict").path("/").maxAge(Duration.ofDays(30)).build().toString());
+        }
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return events.list(browser);
+    }
+
+    @GetMapping("/events")
+    public Object events(@CookieValue(COOKIE) String browser) {
+        return events.subscribe(browser);
+    }
+
+    @PostMapping(value = "/pairings", headers = "X-Remote-Control=1")
+    public void pair(@CookieValue(COOKIE) String browser, @RequestBody JsonNode request) {
+        if (!access.session(browser).equals(browser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        var challenge = pairings.request(request.path("pin").asString(""), browser);
+        try {
+            devices.send(challenge.device(), Map.of("type", "pair.request", "id", challenge.id(), "browser", browser.substring(0, 8)));
+        } catch (IOException error) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "设备离线");
+        }
+    }
+
+    @GetMapping("/devices/{device}")
+    public Map<String, Object> snapshot(@CookieValue(COOKIE) String browser, @PathVariable String device) throws Exception {
+        authorize(browser, device);
+        if (devices.online(device)) {
+            try {
+                devices.refresh(device, browser);
+            } catch (TimeoutException | IOException error) {
+                throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "设备状态同步超时");
+            }
+        }
+        authorize(browser, device);
+        return events.device(device);
+    }
+
+    @PostMapping(value = "/devices/{device}/commands", headers = "X-Remote-Control=1")
+    public JsonNode command(@CookieValue(COOKIE) String browser, @PathVariable String device, @RequestBody JsonNode request) throws Exception {
+        authorize(browser, device);
+        if (!devices.online(device)) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "设备离线");
+        }
+        if (!validCommand(request)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无效的关机命令");
+        }
+        try {
+            return devices.command(device, browser, request);
+        } catch (TimeoutException | IOException error) {
+            throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "连接中断或回执超时，执行结果未知");
+        } catch (SecurityException error) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+    }
+
+    private boolean validCommand(JsonNode request) {
+        return switch (request.path("kind").asString("")) {
+            case "immediate" -> true;
+            case "countdown" -> request.path("seconds").isIntegralNumber()
+                && request.path("seconds").asLong() > 0 && request.path("seconds").asLong() <= 604800;
+            case "datetime" -> request.path("localTime").asString("").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}");
+            case "cancel" -> !request.path("taskId").asString("").isBlank();
+            default -> false;
+        };
+    }
+
+    private void authorize(String browser, String device) {
+        if (!access.allowed(browser, device)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # AutoShotdownRemoteServer
 
-AutoShutdown 远程控制的服务端项目。目前提供 Java 21、Spring Boot 和 Maven 项目入口，供后续实现设备连接和授权。
+AutoShutdown 远程控制的服务端，提供 PIN 配对、设备授权、命令转发和状态同步。
 
 ## 本机启动
 
@@ -10,7 +10,7 @@ AutoShutdown 远程控制的服务端项目。目前提供 Java 21、Spring Boot
 mvn spring-boot:run
 ```
 
-服务默认监听 8080 端口。当前骨架尚未注册 HTTP API 或 WebSocket 路由。
+服务默认监听 `127.0.0.1:8080`。浏览器经 Web 代理访问 `/api`，桌面开发预览连接 `ws://127.0.0.1:8080/device`。SQLite 数据默认保存在 `data/`，Compose 使用持久卷。
 
 作为 AutoShutdown 子模块开发时，可在父仓库执行 `docker compose -f remote-control/compose.yaml up server`。
 
