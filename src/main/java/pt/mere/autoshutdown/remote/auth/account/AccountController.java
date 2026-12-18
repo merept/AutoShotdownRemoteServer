@@ -209,14 +209,14 @@ class AccountController {
     private String name(String value) {
         String name = value == null ? "" : value.strip();
         if (name.isEmpty() || name.codePointCount(0, name.length()) > 40 || name.codePoints().anyMatch(Character::isISOControl)) {
-            throw bad("显示名称须为 1 到 40 个字符");
+            throw bad("昵称须为 1 到 40 个字符");
         }
         return name;
     }
 
     private String newPassword(String value) {
-        if (value == null || value.codePointCount(0, value.length()) < 15 || value.codePointCount(0, value.length()) > 128) {
-            throw bad("密码须为 15 到 128 个字符");
+        if (value == null || !value.matches("(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])[A-Za-z0-9!@#$%^&*._-]{8,128}")) {
+            throw bad("密码须为 8 到 128 位，包含大小写字母和数字，可用符号 !@#$%^&*._-");
         }
         return value;
     }
