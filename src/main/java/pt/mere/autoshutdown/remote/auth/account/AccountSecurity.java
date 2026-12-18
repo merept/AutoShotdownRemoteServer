@@ -22,7 +22,8 @@ class AccountSecurity {
 
     @Bean
     SecurityFilterChain accountFilter(HttpSecurity http, HttpSessionSecurityContextRepository sessions) throws Exception {
-        return http.securityMatcher("/api/auth/**", "/api/account/**")
+        return http.securityMatcher("/api/auth/**", "/api/account/**", "/api/devices", "/api/devices/**",
+                "/api/pairings", "/api/pairings/**", "/api/events")
             .securityContext(context -> context.securityContextRepository(sessions))
             .authorizeHttpRequests(requests -> requests
                 .requestMatchers("/api/auth/csrf", "/api/auth/registration-code",

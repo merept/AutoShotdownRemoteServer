@@ -7,12 +7,14 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.*;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import pt.mere.autoshutdown.remote.auth.*;
+import pt.mere.autoshutdown.remote.auth.account.AccountIdentity;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -24,12 +26,14 @@ public class DeviceSocket extends TextWebSocketHandler {
     private final ConcurrentMap<String, Pending> pending = new ConcurrentHashMap<>();
     private final AccessStore access;
     private final Pairings pairings;
+    private final AccountIdentity accounts;
     private final ApplicationEventPublisher events;
     private final JsonMapper json = JsonMapper.builder().build();
 
-    public DeviceSocket(AccessStore access, Pairings pairings, ApplicationEventPublisher events) {
+    public DeviceSocket(AccessStore access, Pairings pairings, AccountIdentity accounts, ApplicationEventPublisher events) {
         this.access = access;
         this.pairings = pairings;
+        this.accounts = accounts;
         this.events = events;
     }
 
@@ -42,23 +46,25 @@ public class DeviceSocket extends TextWebSocketHandler {
         return connection != null && connection.isOpen();
     }
 
-    public JsonNode command(String device, String browser, JsonNode request) throws Exception {
-        return exchange(device, browser, "command", request);
+    public JsonNode command(String device, String account, BooleanSupplier active, JsonNode request) throws Exception {
+        return exchange(device, account, active, "command", request);
     }
 
-    public void refresh(String device, String browser) throws Exception {
-        exchange(device, browser, "snapshot.request", json.createObjectNode());
+    public void refresh(String device, String account, BooleanSupplier active) throws Exception {
+        exchange(device, account, active, "snapshot.request", json.createObjectNode());
     }
 
-    private JsonNode exchange(String device, String browser, String type, JsonNode request) throws Exception {
+    private JsonNode exchange(String device, String account, BooleanSupplier active, String type, JsonNode request) throws Exception {
         var id = UUID.randomUUID().toString();
         var result = new CompletableFuture<JsonNode>();
         pending.put(id, new Pending(device, result));
         try {
-            if (!access.allowed(browser, device)) {
-                throw new SecurityException("Device access revoked");
+            synchronized (access) {
+                if (!active.getAsBoolean() || !access.allowed(account, device)) {
+                    throw new SecurityException("Device access revoked");
+                }
+                send(device, Map.of("type", type, "id", id, "expiresAt", System.currentTimeMillis() + 5000, "request", request));
             }
-            send(device, Map.of("type", type, "id", id, "expiresAt", System.currentTimeMillis() + 5000, "request", request));
             return result.get(5, TimeUnit.SECONDS);
         } finally {
             pending.remove(id);
@@ -124,11 +130,8 @@ public class DeviceSocket extends TextWebSocketHandler {
                 sendControllers(device);
             }
             case "pair.revoke" -> {
-                var controller = data.path("browser").asString("");
-                access.controllers(device).stream()
-                    .filter(id -> controllerId(id).equals(controller))
-                    .findFirst()
-                    .ifPresent(id -> access.revoke(id, device));
+                var controller = data.path("accountId").asString("");
+                pairings.revoke(controller, device);
                 events.publishEvent(new DeviceChanged(device));
                 sendControllers(device);
             }
@@ -145,15 +148,10 @@ public class DeviceSocket extends TextWebSocketHandler {
         }
     }
 
-    private void sendControllers(String device) throws IOException {
-        var controllers = access.controllers(device).stream()
-            .map(id -> Map.of("id", controllerId(id), "label", id.substring(0, 8)))
-            .toList();
+    public void sendControllers(String device) throws IOException {
+        var owner = accounts.owner(access.owner(device));
+        var controllers = owner == null ? java.util.List.of() : java.util.List.of(Map.of("id", owner.id(), "label", owner.label()));
         send(device, Map.of("type", "pair.controllers", "controllers", controllers));
-    }
-
-    private String controllerId(String session) {
-        return UUID.nameUUIDFromBytes(session.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     @Override
