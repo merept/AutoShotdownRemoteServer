@@ -15,6 +15,6 @@ public class SocketConfiguration implements WebSocketConfigurer {
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(socket, "/device")
-            .setAllowedOriginPatterns("http://127.0.0.1:[*]");
+            .setAllowedOriginPatterns("http://127.0.0.1:[*]", "http://tauri.localhost", "https://tauri.localhost");
     }
 }

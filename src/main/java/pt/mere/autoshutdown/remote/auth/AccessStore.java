@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Repository;
 
@@ -17,7 +18,17 @@ public class AccessStore {
         Files.createDirectories(path);
         url = "jdbc:sqlite:" + path.resolve("remote.sqlite").toAbsolutePath();
         execute("CREATE TABLE IF NOT EXISTS device (id TEXT PRIMARY KEY, secret TEXT NOT NULL, name TEXT NOT NULL)");
-        execute("CREATE TABLE IF NOT EXISTS account_device (device TEXT PRIMARY KEY, account TEXT NOT NULL)");
+        execute("CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY)");
+        execute("CREATE TABLE IF NOT EXISTS grant_access (session TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY(session, device))");
+    }
+
+    public String session(String existing) {
+        if (existing != null && has("SELECT id FROM session WHERE id=?", existing)) {
+            return existing;
+        }
+        var id = UUID.randomUUID().toString();
+        execute("INSERT INTO session VALUES (?)", id);
+        return id;
     }
 
     public boolean register(String id, String secret, String name) {
@@ -25,25 +36,24 @@ public class AccessStore {
         return has("SELECT id FROM device WHERE id=? AND secret=?", id, secret);
     }
 
-    public synchronized boolean grant(String account, String device) {
-        execute("INSERT INTO account_device VALUES (?, ?) ON CONFLICT(device) DO NOTHING", device, account);
-        return allowed(account, device);
+    public void grant(String session, String device) {
+        execute("INSERT OR IGNORE INTO grant_access VALUES (?, ?)", session, device);
     }
 
-    public synchronized boolean revoke(String account, String device) {
-        return execute("DELETE FROM account_device WHERE account=? AND device=?", account, device) == 1;
+    public void revoke(String session, String device) {
+        execute("DELETE FROM grant_access WHERE session=? AND device=?", session, device);
     }
 
-    public boolean allowed(String account, String device) {
-        return account != null && has("SELECT device FROM account_device WHERE account=? AND device=?", account, device);
+    public boolean allowed(String session, String device) {
+        return session != null && has("SELECT device FROM grant_access WHERE session=? AND device=?", session, device);
     }
 
-    public List<String> devices(String account) {
-        return rows("SELECT device FROM account_device WHERE account=? ORDER BY device", account);
+    public List<String> devices(String session) {
+        return rows("SELECT device FROM grant_access WHERE session=? ORDER BY device", session);
     }
 
-    public String owner(String device) {
-        return rows("SELECT account FROM account_device WHERE device=?", device).stream().findFirst().orElse(null);
+    public List<String> controllers(String device) {
+        return rows("SELECT session FROM grant_access WHERE device=?", device);
     }
 
     public String name(String device) {
@@ -69,10 +79,10 @@ public class AccessStore {
         }
     }
 
-    private int execute(String query, String... values) {
+    private void execute(String query, String... values) {
         try (var connection = open(); var statement = connection.prepareStatement(query)) {
             bind(statement, values);
-            return statement.executeUpdate();
+            statement.executeUpdate();
         } catch (SQLException error) {
             throw new IllegalStateException("Unable to write remote-control database", error);
         }
