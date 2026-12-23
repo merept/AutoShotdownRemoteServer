@@ -26,13 +26,13 @@ public class DeviceEvents {
     }
 
     public List<Map<String, Object>> list(String browser) {
-        return access.devices(browser).stream().map(this::device).toList();
+        return access.devices(browser).stream().map(id -> device(browser, id)).toList();
     }
 
-    public Map<String, Object> device(String id) {
+    public Map<String, Object> device(String browser, String id) {
         var view = new LinkedHashMap<String, Object>();
         view.put("id", id);
-        view.put("name", access.name(id));
+        view.put("name", access.name(browser, id));
         view.put("online", devices.online(id));
         view.put("snapshot", devices.snapshot(id));
         return view;
@@ -68,8 +68,8 @@ public class DeviceEvents {
         synchronized (emitter) {
             var subscription = subscribers.get(emitter);
             if (subscription == null) return;
+            var state = list(subscription.browser());
             try {
-                var state = list(subscription.browser());
                 if (!state.equals(subscription.last())) {
                     emitter.send(SseEmitter.event().name("devices").data(state));
                     subscribers.replace(emitter, subscription, new Subscription(subscription.browser(), state));
@@ -78,7 +78,7 @@ public class DeviceEvents {
                 }
             } catch (IOException | IllegalStateException error) {
                 subscribers.remove(emitter);
-                emitter.complete();
+                // Container cleanup is already underway when sending fails.
             }
         }
     }

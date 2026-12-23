@@ -138,6 +138,17 @@ public class DeviceSocket extends TextWebSocketHandler {
                 sendControllers(device);
             }
             case "pair.list" -> sendControllers(device);
+            case "pair.rename" -> {
+                var controller = data.path("browser").asString("");
+                var alias = data.path("alias").asString("").strip();
+                if (data.path("alias").isString() && alias.length() <= 40) {
+                    access.controllers(device).stream()
+                        .filter(id -> controllerId(id).equals(controller))
+                        .findFirst()
+                        .ifPresent(id -> access.renameBrowser(id, device, alias));
+                }
+                sendControllers(device);
+            }
             case "result" -> complete(device, data, data.path("result"));
             default -> connection.close(CloseStatus.POLICY_VIOLATION);
         }
@@ -152,7 +163,7 @@ public class DeviceSocket extends TextWebSocketHandler {
 
     public void sendControllers(String device) throws IOException {
         var controllers = access.controllers(device).stream()
-            .map(id -> Map.of("id", controllerId(id), "label", id.substring(0, 8)))
+            .map(id -> Map.of("id", controllerId(id), "label", id.substring(0, 8), "alias", access.browserAlias(id, device)))
             .toList();
         send(device, Map.of("type", "pair.controllers", "controllers", controllers));
     }

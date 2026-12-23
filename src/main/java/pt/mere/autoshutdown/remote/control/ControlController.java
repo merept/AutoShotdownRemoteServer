@@ -79,6 +79,18 @@ public class ControlController {
         }
     }
 
+    @PostMapping(value = "/devices/{device}/alias", headers = "X-Remote-Control=1")
+    public void alias(@CookieValue(COOKIE) String browser, @PathVariable String device, @RequestBody JsonNode request) {
+        var alias = request.path("alias").asString("").strip();
+        if (!request.path("alias").isString() || alias.length() > 40) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        if (!access.renameDevice(browser, device, alias)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        publisher.publishEvent(new DeviceChanged(device));
+    }
+
     @GetMapping("/devices/{device}")
     public Map<String, Object> snapshot(@CookieValue(COOKIE) String browser, @PathVariable String device) throws Exception {
         authorize(browser, device);
@@ -90,7 +102,7 @@ public class ControlController {
             }
         }
         authorize(browser, device);
-        return events.device(device);
+        return events.device(browser, device);
     }
 
     @PostMapping(value = "/devices/{device}/commands", headers = "X-Remote-Control=1")
