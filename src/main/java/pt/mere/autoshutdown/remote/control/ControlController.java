@@ -20,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/api")
 public class ControlController {
     private static final String COOKIE = "remote_session";
+    private static final Duration COOKIE_LIFETIME = Duration.ofDays(400);
     private final AccessStore access;
     private final Pairings pairings;
     private final DeviceSocket devices;
@@ -39,10 +40,8 @@ public class ControlController {
     public List<Map<String, Object>> list(@CookieValue(name = COOKIE, required = false) String cookie,
             HttpServletRequest request, HttpServletResponse response) {
         var browser = access.session(cookie);
-        if (!browser.equals(cookie)) {
-            response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(COOKIE, browser).httpOnly(true)
-                .secure(request.isSecure()).sameSite("Strict").path("/").maxAge(Duration.ofDays(30)).build().toString());
-        }
+        response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(COOKIE, browser).httpOnly(true)
+            .secure(request.isSecure()).sameSite("Strict").path("/").maxAge(COOKIE_LIFETIME).build().toString());
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return events.list(browser);
     }
