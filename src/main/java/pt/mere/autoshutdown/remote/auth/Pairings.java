@@ -3,6 +3,9 @@ package pt.mere.autoshutdown.remote.auth;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.Comparator;
+import java.util.List;
+import java.time.Duration;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -10,7 +13,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class Pairings {
+    public static final int PIN_SECONDS = 120;
     public record Challenge(String device, String id) {}
+    public record PendingRequest(String id, String browser, long remainingSeconds) {}
     private record Code(String device, Instant expires) {}
     private record Request(String device, String browser, Instant expires) {}
     private final HashMap<String, Code> codes = new HashMap<>();
@@ -31,7 +36,7 @@ public class Pairings {
         do {
             pin = "%08d".formatted(random.nextInt(100_000_000));
         } while (codes.containsKey(pin));
-        codes.put(pin, new Code(device, now.plusSeconds(120)));
+        codes.put(pin, new Code(device, now.plusSeconds(PIN_SECONDS)));
         return pin;
     }
 
@@ -59,15 +64,29 @@ public class Pairings {
         return id;
     }
 
-    public synchronized void decide(String device, String id, boolean accepted) {
+    public synchronized List<PendingRequest> pending(String device) {
+        var now = Instant.now();
+        return requests.entrySet().stream()
+            .filter(entry -> entry.getValue().device().equals(device) && entry.getValue().expires().isAfter(now))
+            .sorted(Comparator.comparing(entry -> entry.getValue().expires()))
+            .map(entry -> new PendingRequest(entry.getKey(), entry.getValue().browser().substring(0, 8),
+                Duration.between(now, entry.getValue().expires()).toSeconds() + 1))
+            .toList();
+    }
+
+    public synchronized boolean decide(String device, String id, boolean accepted) {
         var request = requests.get(id);
         if (request == null || !request.device().equals(device)) {
-            return;
+            return false;
         }
         requests.remove(id);
-        if (accepted && request.expires().isAfter(Instant.now())) {
+        if (!request.expires().isAfter(Instant.now())) {
+            return false;
+        }
+        if (accepted) {
             access.grant(request.browser(), device);
         }
+        return true;
     }
 
     public synchronized void disconnect(String device) {

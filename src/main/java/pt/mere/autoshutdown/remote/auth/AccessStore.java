@@ -48,8 +48,8 @@ public class AccessStore {
         execute("INSERT OR IGNORE INTO grant_access (session, device) VALUES (?, ?)", session, device);
     }
 
-    public void revoke(String session, String device) {
-        execute("DELETE FROM grant_access WHERE session=? AND device=?", session, device);
+    public boolean revoke(String session, String device) {
+        return execute("DELETE FROM grant_access WHERE session=? AND device=?", session, device) == 1;
     }
 
     public boolean allowed(String session, String device) {
@@ -73,8 +73,8 @@ public class AccessStore {
         return execute("UPDATE grant_access SET device_alias=? WHERE session=? AND device=?", alias, session, device) == 1;
     }
 
-    public void renameBrowser(String session, String device, String alias) {
-        execute("UPDATE grant_access SET browser_alias=? WHERE session=? AND device=?", alias, session, device);
+    public boolean renameBrowser(String session, String device, String alias) {
+        return execute("UPDATE grant_access SET browser_alias=? WHERE session=? AND device=?", alias, session, device) == 1;
     }
 
     public String browserAlias(String session, String device) {

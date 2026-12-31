@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -107,7 +108,7 @@ public class DeviceSocket extends TextWebSocketHandler {
                 return;
             }
             connection.getAttributes().put("device", id);
-            send(id, Map.of("type", "ready"));
+            send(id, Map.of("type", "ready", "pairCli", true));
             events.publishEvent(new DeviceChanged(id));
             return;
         }
@@ -138,6 +139,7 @@ public class DeviceSocket extends TextWebSocketHandler {
                 sendControllers(device);
             }
             case "pair.list" -> sendControllers(device);
+            case "pair.cli" -> handlePairCommand(device, data);
             case "pair.rename" -> {
                 var controller = data.path("browser").asString("");
                 var alias = data.path("alias").asString("").strip();
@@ -154,6 +156,68 @@ public class DeviceSocket extends TextWebSocketHandler {
         }
     }
 
+    private void handlePairCommand(String device, JsonNode data) throws IOException {
+        var requestId = data.path("requestId").asString("");
+        if (!requestId.matches("[a-f0-9-]{36}")) {
+            return;
+        }
+        var action = data.path("action");
+        var operation = action.path("operation").asString("");
+        var id = action.path("id").asString("");
+        Map<String, ?> result;
+        switch (operation) {
+            case "open" -> {
+                var pin = pairings.open(device);
+                send(device, Map.of("type", "pair.pin-cleared"));
+                result = Map.of("pin", pin, "expiresInSeconds", Pairings.PIN_SECONDS);
+            }
+            case "pending" -> result = Map.of("requests", pairings.pending(device));
+            case "list" -> result = Map.of("controllers", controllers(device));
+            case "approve", "reject" -> {
+                var approved = operation.equals("approve");
+                var decided = pairings.decide(device, id, approved);
+                send(device, Map.of("type", "pair.resolved", "id", id));
+                if (!decided) {
+                    pairError(device, requestId, "PAIR_REQUEST_NOT_FOUND", "配对请求不存在或已过期。");
+                    return;
+                }
+                events.publishEvent(new DeviceChanged(device));
+                sendControllers(device);
+                result = Map.of("id", id, "approved", approved);
+            }
+            case "rename", "revoke" -> {
+                var alias = action.path("alias").asString("").strip();
+                var rename = operation.equals("rename");
+                if (rename && (!action.path("alias").isString() || alias.length() > 40)) {
+                    pairError(device, requestId, "INVALID_ARGUMENT", "浏览器别名不能超过 40 个字符。");
+                    return;
+                }
+                var session = access.controllers(device).stream()
+                    .filter(value -> controllerId(value).equals(id)).findFirst();
+                var changed = session.filter(value -> rename
+                    ? access.renameBrowser(value, device, alias) : access.revoke(value, device)).isPresent();
+                if (!changed) {
+                    pairError(device, requestId, "CONTROLLER_NOT_FOUND", "找不到指定的已授权浏览器。");
+                    return;
+                }
+                if (!rename) {
+                    events.publishEvent(new DeviceChanged(device));
+                }
+                sendControllers(device);
+                result = rename ? Map.of("id", id, "alias", alias) : Map.of("id", id);
+            }
+            default -> {
+                pairError(device, requestId, "INVALID_ARGUMENT", "未知的配对管理命令。");
+                return;
+            }
+        }
+        send(device, Map.of("type", "pair.result", "requestId", requestId, "ok", true, "data", result));
+    }
+
+    private void pairError(String device, String requestId, String code, String message) throws IOException {
+        send(device, Map.of("type", "pair.result", "requestId", requestId, "ok", false, "code", code, "message", message));
+    }
+
     private void complete(String device, JsonNode data, JsonNode result) {
         var item = pending.get(data.path("id").asString(""));
         if (item != null && item.device().equals(device)) {
@@ -162,10 +226,13 @@ public class DeviceSocket extends TextWebSocketHandler {
     }
 
     public void sendControllers(String device) throws IOException {
-        var controllers = access.controllers(device).stream()
+        send(device, Map.of("type", "pair.controllers", "controllers", controllers(device)));
+    }
+
+    private List<Map<String, String>> controllers(String device) {
+        return access.controllers(device).stream()
             .map(id -> Map.of("id", controllerId(id), "label", id.substring(0, 8), "alias", access.browserAlias(id, device)))
             .toList();
-        send(device, Map.of("type", "pair.controllers", "controllers", controllers));
     }
 
     private String controllerId(String session) {
