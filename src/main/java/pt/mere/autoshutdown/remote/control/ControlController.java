@@ -56,11 +56,17 @@ public class ControlController {
         if (!access.session(browser).equals(browser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         }
-        var challenge = pairings.request(request.path("pin").asString(""), browser);
-        try {
-            devices.send(challenge.device(), Map.of("type", "pair.request", "id", challenge.id(), "browser", browser.substring(0, 8)));
-        } catch (IOException error) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "设备离线");
+        synchronized (pairings) {
+            var challenge = pairings.request(request.path("pin").asString(""), browser);
+            if (challenge.owner() != Pairings.Owner.INTERACTIVE) {
+                try {
+                    devices.send(challenge.device(), Map.of("type", "pair.request", "id", challenge.id(),
+                            "sessionId", challenge.sessionId(), "browser", browser.substring(0, 8),
+                            "remainingSeconds", Pairings.REQUEST_SECONDS));
+                } catch (IOException error) {
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "设备离线");
+                }
+            }
         }
     }
 

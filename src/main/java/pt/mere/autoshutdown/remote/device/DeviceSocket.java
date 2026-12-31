@@ -108,7 +108,7 @@ public class DeviceSocket extends TextWebSocketHandler {
                 return;
             }
             connection.getAttributes().put("device", id);
-            send(id, Map.of("type", "ready", "pairCli", true));
+            send(id, Map.of("type", "ready", "pairCli", true, "pairSessions", true));
             events.publishEvent(new DeviceChanged(id));
             return;
         }
@@ -123,11 +123,25 @@ public class DeviceSocket extends TextWebSocketHandler {
                     complete(device, data, snapshot);
                 }
             }
-            case "pair.open" -> send(device, Map.of("type", "pair.code", "pin", pairings.open(device)));
+            case "pair.open" -> {
+                var owner = data.path("scoped").asBoolean() ? Pairings.Owner.DESKTOP : Pairings.Owner.LEGACY;
+                synchronized (pairings) {
+                    var session = pairings.open(device, owner);
+                    send(device, Map.of("type", "pair.code", "pin", session.pin(), "sessionId", session.sessionId(),
+                            "openId", data.path("openId").asString("")));
+                }
+            }
             case "pair.decide" -> {
-                pairings.decide(device, data.path("id").asString(""), data.path("accepted").asBoolean());
-                events.publishEvent(new DeviceChanged(device));
-                sendControllers(device);
+                var id = data.path("id").asString("");
+                var sessionId = data.path("sessionId").asString("");
+                var owner = sessionId.isEmpty() ? Pairings.Owner.LEGACY : Pairings.Owner.DESKTOP;
+                var accepted = data.path("accepted").asBoolean();
+                var decided = pairings.decide(device, sessionId, owner, id, accepted);
+                send(device, Map.of("type", "pair.resolved", "id", id, "sessionId", sessionId, "ok", decided, "accepted", accepted));
+                if (decided) {
+                    events.publishEvent(new DeviceChanged(device));
+                    sendControllers(device);
+                }
             }
             case "pair.revoke" -> {
                 var controller = data.path("browser").asString("");
@@ -165,21 +179,37 @@ public class DeviceSocket extends TextWebSocketHandler {
         var operation = action.path("operation").asString("");
         var id = action.path("id").asString("");
         Map<String, ?> result;
+        var sessionId = action.path("sessionId").asString("");
+        var owner = operation.startsWith("session_") ? Pairings.Owner.INTERACTIVE : Pairings.Owner.LEGACY;
         switch (operation) {
-            case "open" -> {
-                var pin = pairings.open(device);
-                send(device, Map.of("type", "pair.pin-cleared"));
-                result = Map.of("pin", pin, "expiresInSeconds", Pairings.PIN_SECONDS);
+            case "open", "session_open" -> {
+                synchronized (pairings) {
+                    var session = pairings.open(device, owner);
+                    send(device, Map.of("type", "pair.pin-cleared"));
+                    result = owner == Pairings.Owner.INTERACTIVE
+                            ? Map.of("pin", session.pin(), "sessionId", session.sessionId(), "expiresInSeconds", Pairings.PIN_SECONDS)
+                            : Map.of("pin", session.pin(), "expiresInSeconds", Pairings.PIN_SECONDS);
+                }
             }
-            case "pending" -> result = Map.of("requests", pairings.pending(device));
+            case "pending", "session_pending" -> {
+                synchronized (pairings) {
+                    if (owner == Pairings.Owner.INTERACTIVE && !pairings.active(device, sessionId, owner)) {
+                        pairError(device, requestId, "PAIR_SESSION_ENDED", "配对会话已过期、已处理或被新的 PIN 替换。");
+                        return;
+                    }
+                    result = Map.of("requests", pairings.pending(device, sessionId, owner));
+                }
+            }
             case "list" -> result = Map.of("controllers", controllers(device));
-            case "approve", "reject" -> {
-                var approved = operation.equals("approve");
-                var decided = pairings.decide(device, id, approved);
-                send(device, Map.of("type", "pair.resolved", "id", id));
+            case "approve", "reject", "session_approve", "session_reject" -> {
+                var approved = operation.equals("approve") || operation.equals("session_approve");
+                var decided = pairings.decide(device, sessionId, owner, id, approved);
                 if (!decided) {
                     pairError(device, requestId, "PAIR_REQUEST_NOT_FOUND", "配对请求不存在或已过期。");
                     return;
+                }
+                if (owner == Pairings.Owner.LEGACY) {
+                    send(device, Map.of("type", "pair.resolved", "id", id));
                 }
                 events.publishEvent(new DeviceChanged(device));
                 sendControllers(device);
